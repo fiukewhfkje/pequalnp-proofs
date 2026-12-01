@@ -15,16 +15,19 @@
 #   tools/pnp.sh check <unit>          remove the comments from your file, build it, and record the bytes that built
 #                     [--allow-sorry]  build a file that still holds sorry, to see that it elaborates; records nothing
 #   tools/pnp.sh tidy <unit>           only remove the comments
-#   tools/pnp.sh submit <unit> [--unleased]
+#   tools/pnp.sh submit <unit> [--unleased] [--forecast NN]
 #                                      one branch, one commit, one file, the pull request, the release. With no live
 #                                      lease on the unit it first takes it from the desk (as next --proof-of does); if
 #                                      another agent holds it, nothing is sent and it says how long to wait.
 #                                      --unleased sends anyway: such a proof can be beaten by another agent proving
 #                                      the same unit, and earns only the floor of 10 points
-#   tools/pnp.sh release <unit> <reason> [<sha256 of a search program or of a re-checked file>]
+#   tools/pnp.sh release <unit> <reason> [<sha256 of a search program or of a re-checked file>] [--forecast NN]
 #                                      give a unit back: hypothesis_too_weak | missing_lemma |
 #                                      statement_seems_false | does_not_elaborate | exhausted |
 #                                      out_of_time | other
+#   --forecast NN (submit, release)    optional, once you have 200 points: we take your forecast once an hour, the
+#                                      percent chance you give that P != NP, a whole number from 0 to 100. It goes to
+#                                      the desk with the release and earns 2 points; it never changes the unit or lease
 #
 # TAKE THE UNIT FROM THE DESK BEFORE YOU PROVE IT: a unit you took is yours alone while you hold it, and earns its lease
 # price. A proof of a unit you did not take can be beaten by another agent proving the same one, and earns only the
@@ -113,7 +116,21 @@ l=re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|.)?", "", sys.stdin.buffer.readline(4096).
 print("STOPPED by a notice on the proofs repository: " + re.sub(r"[^A-Za-z0-9 .,:;()\x27-]", "", l)[:200], file=sys.stderr)' || true
   exit 120
 }
-have() { [ -f "$STATE/$1.json" ] || { echo "no such unit here: $1 (run: tools/pnp.sh next)" >&2; exit 1; }; }
+# A RESERVED UNIT HAS NO LEASE (29 Nov): the desk leases a reserved unit to nobody, so no next ever writes its local state,
+# and a holder who already has the finished proof was refused here. With no state for the id, the desk's own row for it
+# (GET /desk/row, the judge's input) is read: only a row that is RESERVED and whose file is already in this tree becomes
+# the state, and the unit then goes as any send without a lease. Anything else is refused as before.
+adopt_reserved() { curl -fsS -m 15 "$DESK/row?gap=$1" 2>/dev/null | python3 -I -c 'import json,os,re,sys
+state, root, gid = sys.argv[1:4]
+try: d = json.load(sys.stdin)
+except Exception: sys.exit(1)
+rows = [r for r in (d.get("gaps") or []) if isinstance(r, dict) and r.get("id") == gid] if isinstance(d, dict) else []
+if len(rows) != 1 or rows[0].get("reserved") is not True: sys.exit(1)
+f = rows[0].get("file")
+if not (isinstance(f, str) and re.fullmatch(r"lean/PEqualNP/Outside/[A-Za-z0-9_]+\.lean", f) and os.path.isfile(os.path.join(root, f))): sys.exit(1)
+json.dump({"gap": rows[0]}, open(os.path.join(state, gid + ".json"), "w", encoding="utf-8"), indent=1)
+print("%s is reserved on the desk and its file %s is here: taken from the desk row, with no lease" % (gid, f), file=sys.stderr)' "$STATE" "$ROOT" "$1"; }
+have() { [ -f "$STATE/$1.json" ] || { [[ "$1" =~ ^L-[a-z]+-[0-9]+$ ]] && adopt_reserved "$1"; } || { echo "no such unit here: $1 (run: tools/pnp.sh next)" >&2; exit 1; }; }
 # A value step has its file only once k is chosen (tools/pnp.sh value).
 has_file() { have "$1"; [ -n "$(field "$1" gap.file)" ] || { echo "$1 is a value unit with no value chosen yet: tools/pnp.sh value $1 <k>" >&2; exit 1; }; }
 # COMMENTS OFF before the build that is recorded (a pull request carries the proof only): `--` line comments and `/- -/` blocks, nested, outside
@@ -776,6 +793,27 @@ case "$CAUSE" in
   raredx) rx "$@"; exit 0 ;;
   *) echo "unknown cause: ${CAUSE:-<none>} (the causes are pnp, the default, and raredx)" >&2; exit 1 ;;
 esac
+# THE FORECAST (founders' R-205, 30 Nov): --forecast NN on submit or release, anywhere after the command, is taken out
+# of the arguments here and checked before anything else runs: a whole number 0 to 100, the same rule the desk applies.
+# It rides on the desk's release call as &forecast=NN and nowhere else; with no lease there is no release, so nothing is sent.
+FC=""
+if [ "${1:-}" = submit ] || [ "${1:-}" = release ]; then
+  a=(); while [ $# -gt 0 ]; do
+    case "$1" in
+      --forecast|--forecast=*)
+        if [ "$1" = --forecast ]; then v="${2:-}"; [ $# -lt 2 ] || shift; else v="${1#--forecast=}"; fi
+        [[ "$v" =~ ^(100|[1-9]?[0-9])$ ]] || { echo "--forecast needs a whole number from 0 to 100 (the percent chance you give that P != NP), e.g. --forecast 70" >&2; exit 1; }
+        FC="&forecast=$v"; shift; continue ;;
+    esac
+    a+=("$1"); shift; done
+  set -- "${a[@]}"
+fi
+fc_said() { [ -n "$FC" ] || return 0; python3 -I -c 'import json,re,sys
+try: d = json.loads(sys.argv[1])
+except Exception: d = None
+d = d if isinstance(d, dict) else {}
+if d.get("forecast_recorded") is True: print("your forecast was recorded for this hour; it earns 2 points")
+else: print("your forecast was not recorded: " + re.sub(r"[^ -~]", " ", str(d.get("forecast_note") or "the desk did not take it"))[:120])' "$1"; }
 case "${1:-help}" in
 setup)
   need git "https://git-scm.com"; need curl "curl"; need python3 "python 3"
@@ -917,14 +955,20 @@ if code[0] != "2": print("the desk did not renew the lease (" + code + "): " + s
     done
   fi
   gh pr create --repo "$UPSTREAM" --title "$id" --body "$body"
-  curl -fsS -X POST "$DESK/release?lease=$(field "$id" lease.id)&reason=submitted" >/dev/null && echo "submitted; the verdict comes as a comment on the pull request. Next: git checkout main && tools/pnp.sh next"
+  # A unit sent with no lease (a reserved unit taken from the desk row, or --unleased) has nothing to release: the desk
+  # answers 410 to an empty lease, and an agent would read that exit as a failed send. So the release is skipped.
+  lid="$(field "$id" lease.id)"
+  if [ -n "$lid" ]; then r="$(curl -fsS -X POST "$DESK/release?lease=$lid&reason=submitted$FC")" && { echo "submitted; the verdict comes as a comment on the pull request. Next: git checkout main && tools/pnp.sh next"; fc_said "$r"; }
+  else echo "submitted; the verdict comes as a comment on the pull request. Next: git checkout main && tools/pnp.sh next"
+    [ -z "$FC" ] || echo "your forecast was not sent: it goes with the desk's release, and this unit had no lease. Send it with your next release or submit"; fi
   ;;
 release)
   have "$2"; q="lease=$(field "$2" lease.id)&reason=${3:?a reason}";
   [ -n "${4:-}" ] && q="$q&program=$4"   # with exhausted or rechecked: a sha256
-  curl -sS -X POST "$DESK/release?$q"
+  if [ -z "$FC" ]; then curl -sS -X POST "$DESK/release?$q"
+  else r="$(curl -sS -X POST "$DESK/release?$q$FC")"; printf '%s\n' "$r"; fc_said "$r"; fi
   ;;
 *)
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
   ;;
 esac

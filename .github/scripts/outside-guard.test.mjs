@@ -249,8 +249,8 @@ test('reduce: an R_ file of ANOTHER step is refused', () => {
   assert.throws(() => checkGapKind(krow(undefined, { reductions: true }), pick632, 'lean/PEqualNP/Outside/R_meta_6321_1.lean', 'reduce'), /is not a reduction file of gap L-meta-632/);
 });
 test('reduce: an unknown run kind is refused', () => {
-  assert.throws(() => checkGapKind(krow(undefined, { reductions: true }), pick632, KF, 'prove'), /must be check, refute or reduce/);
-  assert.throws(() => checkGapKind(krow(undefined, { reductions: true }), pick632, KF, ''), /must be check, refute or reduce/);
+  assert.throws(() => checkGapKind(krow(undefined, { reductions: true }), pick632, KF, 'prove'), /must be check, refute, reduce or surplus/);
+  assert.throws(() => checkGapKind(krow(undefined, { reductions: true }), pick632, KF, ''), /must be check, refute, reduce or surplus/);
 });
 test('reduce: the pull request may add an R_ file (the kind is decided at the gap step)', () => {
   const sha = 'a'.repeat(40), blob = 'b'.repeat(40);
@@ -567,11 +567,11 @@ import { ranAsScript } from './outside-guard.mjs';
     const sha = 'a'.repeat(40), blob = 'b'.repeat(40);
     wf(pj(d, 'pr.json'), JSON.stringify({ state: 'open', base: { repo: { full_name: 'o/r' }, ref: 'main' }, head: { sha }, user: { login: 'someone' }, changed_files: 1 }));
     wf(pj(d, 'files.json'), JSON.stringify([{ filename: KF, status: 'added', sha: blob }]));
-    wf(pj(d, 'tree.json'), JSON.stringify({ truncated: false, tree: [{ path: KF, type: 'blob', mode: '100644', sha: blob, size: 60 }] }));
+    wf(pj(d, 'entry.lstree'), `100644 blob ${blob}      60\t${KF}\0`);
     mkdirSync(pj(d, 'out'), { recursive: true });
   };
   const every = (call, d) => {
-    okLine(call('pr', pj(d, 'pr.json'), pj(d, 'files.json'), pj(d, 'tree.json'), 'o/r', 'main', pj(d, 'out')), 'pr');
+    okLine(call('pr', pj(d, 'pr.json'), pj(d, 'files.json'), pj(d, 'entry.lstree'), 'o/r', 'main', pj(d, 'out')), 'pr');
     okLine(call('gap', pj(d, 'row.json'), 'L-meta-632', KF, pj(d, 'out'), 'check'), 'gap');
     okLine(call('gap-of-file', pj(d, 'row.json'), KF, pj(d, 'out')), 'gap-of-file');
     okLine(call('imports', pj(d, 'clean.lean'), pj(d, 'imports.json'), KF, 'check'), 'imports');
@@ -712,5 +712,111 @@ import { createHash } from 'node:crypto';
     // the bound: 100 open pull requests of one step, the longest step id, fit the 40000 characters
     const stem = `R_${'a'.repeat(62)}`; const worst = Array.from({ length: 100 }, (_, n) => ({ number: 9000000 + n, createdAt: '2026-11-26T12:00:00.000Z', author: 'f'.repeat(12), files: [`lean/PEqualNP/Outside/${stem}_999.lean`] }));
     assert.ok(JSON.stringify(worst).length <= 40000, `100 worst case claims are ${JSON.stringify(worst).length} characters`);
+  });
+}
+
+// SURPLUS: a second right file on a unit is judged against the unit's own statement (never landed).
+const SF = 'lean/PEqualNP/Outside/L_meta_801.lean';
+const pick801 = (x) => x.id === 'L-meta-801';
+const sdone = (more = {}) => ({ gaps: [], checked: [{ id: 'L-meta-801', file: SF, module: 'PEqualNP.Outside.L_meta_801', statement: 'True', imports: ['PEqualNP.Defs'], ...more }], withdrawn: {} });
+test('surplus: on an open check row it passes, as an ordinary check would', () => {
+  assert.deepEqual(checkGapKind(krow(undefined), pick632, KF, 'surplus'), { id: 'L-meta-632', statement: 'True', imports: [], kind: 'surplus' });
+  assert.equal(checkGapKind(krow('check'), pick632, KF, 'surplus').kind, 'surplus');
+});
+test('surplus: on an open refute row it refuses', () => { assert.throws(() => checkGapKind(krow('refute'), pick632, KF, 'surplus'), /posted as a refute step; a run of kind surplus/); });
+test('surplus: on an open value row it refuses', () => { assert.throws(() => checkGapValue(vrow(), pick700, 'lean/PEqualNP/Outside/L_meta_700.lean', 'surplus'), /judged only by a run of kind check/); });
+test('surplus: a file other than the open row\'s file refuses', () => { assert.throws(() => checkGapKind(krow(undefined), pick632, 'lean/PEqualNP/Outside/L_meta_633.lean', 'surplus'), /not the file of this pull request/); });
+test('surplus: on a checked entry with a statement it passes and returns that statement', () => {
+  assert.deepEqual(checkGapKind(sdone(), pick801, SF, 'surplus'), { id: 'L-meta-801', statement: 'True', imports: ['PEqualNP.Defs'], kind: 'surplus' });
+  assert.deepEqual(checkGapKind(sdone({ imports: undefined, module: undefined }), pick801, SF, 'surplus').imports, []);
+});
+test('surplus: on a checked entry without a statement it refuses with the desk-gives-none sentence', () => {
+  assert.throws(() => checkGapKind(sdone({ statement: undefined }), pick801, SF, 'surplus'), /the desk gives no statement for the checked step L-meta-801 yet, so no second file of it is judged/);
+  assert.throws(() => checkGapKind(sdone({ statement: '  ' }), pick801, SF, 'surplus'), /gives no statement/);
+  assert.throws(() => checkGapKind(sdone({ statement: 'a\0b' }), pick801, SF, 'surplus'), /gives no statement/);
+});
+test('surplus: a checked entry of another file, another module or a bad import refuses', () => {
+  assert.throws(() => checkGapKind(sdone({ file: 'lean/PEqualNP/Outside/L_meta_802.lean' }), pick801, SF, 'surplus'), /not the file of this pull request/);
+  assert.throws(() => checkGapKind(sdone({ module: 'PEqualNP.Outside.L_meta_802' }), pick801, SF, 'surplus'), /module that is not its file/);
+  assert.throws(() => checkGapKind(sdone({ imports: ['Mathlib.Evil;'] }), pick801, SF, 'surplus'), /malformed import/);
+});
+test('surplus: an R_ file refuses', () => {
+  assert.throws(() => checkGapKind(krow(undefined, { reductions: true }), pick632, 'lean/PEqualNP/Outside/R_meta_632_1.lean', 'surplus'), /judges only a proof file/);
+  assert.throws(() => checkGapKind(sdone(), pick801, 'lean/PEqualNP/Outside/R_meta_801_1.lean', 'surplus'), /judges only a proof file/);
+});
+test('surplus: a V_ file refuses', () => { assert.throws(() => checkFileKindV(VF(6), 'surplus'), /judges only a proof file/); });
+test('surplus: a gap neither open nor checked keeps the existing refusal; withdrawn too', () => {
+  assert.throws(() => checkGapKind({ gaps: [], checked: [], withdrawn: { 'L-meta-801': 'r' } }, pick801, SF, 'surplus'), /was WITHDRAWN/);
+  assert.throws(() => checkGapKind({ gaps: [], checked: [], withdrawn: {} }, pick801, SF, 'surplus'), /is not on the desk/);
+});
+test('surplus: the ordinary check of a checked step still gives the already CHECKED sentence', () => {
+  assert.throws(() => checkGapKind(sdone(), pick801, SF, 'check'), /L-meta-801 is already CHECKED/);
+  assert.throws(() => checkGapKind(sdone(), pick801, SF), /L-meta-801 is already CHECKED/);
+});
+
+// THE ONE ENTRY OF THE HEAD (30 Nov): the pr mode reads `git ls-tree --full-tree -l -z <head> -- <path>`, strictly,
+// in place of the API's recursive tree. Every refusal the tree gave stays; a listing of any other shape refuses.
+import { parseLsTree, MAX_LISTING, checkPr as checkPrL } from './outside-guard.mjs';
+{
+  const blob = 'b'.repeat(40), other = 'c'.repeat(40);
+  const prL = { state: 'open', base: { repo: { full_name: 'o/r' }, ref: 'main' }, head: { sha: 'a'.repeat(40) }, user: { login: 'someone' }, changed_files: 1 };
+  const filesL = [{ filename: KF, status: 'added', sha: blob }];
+  const rec = (mode, type, sha, size, path = KF) => `${mode} ${type} ${sha} ${String(size).padStart(7)}\t${path}\0`;
+  const judge = (text) => checkPrL(prL, filesL, { tree: parseLsTree(text), truncated: false }, 'o/r', 'main');
+  test('listing: a plain file passes, with its size', () => {
+    const r = judge(rec('100644', 'blob', blob, 60));
+    assert.equal(r.blob, blob); assert.equal(r.size, 60); assert.equal(r.file, KF);
+    assert.deepEqual(parseLsTree(rec('100644', 'blob', blob, 12345678)), [{ path: KF, type: 'blob', mode: '100644', sha: blob, size: 12345678 }]);
+  });
+  test('listing: an empty listing (the path is absent) refuses', () => { assert.throws(() => judge(''), /not in the tree of the head commit/); });
+  for (const [name, line] of [
+    ['a symbolic link', rec('120000', 'blob', blob, 60)],
+    ['an executable', rec('100755', 'blob', blob, 60)],
+    ['a nested repository', rec('160000', 'commit', blob, '-')],
+    ['a directory', rec('040000', 'tree', blob, '-')],
+    ['a group-writable old mode', rec('100664', 'blob', blob, 60)],
+  ]) test(`listing: ${name} at the path refuses`, () => { assert.throws(() => judge(line), /must be a plain file/); });
+  test('listing: a different object id refuses', () => { assert.throws(() => judge(rec('100644', 'blob', other, 60)), /disagree about the content/); });
+  test('listing: an empty file, and one over 512 KiB, refuse', () => {
+    assert.throws(() => judge(rec('100644', 'blob', blob, 0)), /between 1 and/);
+    assert.throws(() => judge(rec('100644', 'blob', blob, 524289)), /between 1 and/);
+    assert.equal(judge(rec('100644', 'blob', blob, 524288)).size, 524288);
+  });
+  test('listing: two entries for the path refuse', () => { assert.throws(() => judge(rec('100644', 'blob', blob, 60).repeat(2)), /not in the tree of the head commit/); });
+  test('listing: an entry for another path is not the file', () => { assert.throws(() => judge(rec('100644', 'blob', blob, 60, `${KF}x`)), /not in the tree/); });
+  test('listing: a path with a tab in front (a legal git path) is another path', () => { assert.throws(() => judge(rec('100644', 'blob', blob, 60, `\t${KF}`)), /not in the tree/); });
+  const LIST_SAY = /not in the form git ls-tree -l -z gives/;
+  for (const [name, text] of [
+    ['no NUL at the end', rec('100644', 'blob', blob, 60).slice(0, -1)],
+    ['bytes after the last NUL', `${rec('100644', 'blob', blob, 60)}x`],
+    ['a newline in place of NUL', `${rec('100644', 'blob', blob, 60).slice(0, -1)}\n`],
+    ['no size (ls-tree without -l)', `100644 blob ${blob}\t${KF}\0`],
+    ['the size BAD (a blob that could not be read)', rec('100644', 'blob', blob, 'BAD')],
+    ['a negative size', rec('100644', 'blob', blob, '-1')],
+    ['a size with a leading zero', rec('100644', 'blob', blob, '060')],
+    ['a five-digit mode', `40000 tree ${blob}       -\t${KF}\0`],
+    ['an unknown type', rec('100644', 'tag', blob, 60)],
+    ['an upper-case object id', rec('100644', 'blob', blob.toUpperCase(), 60)],
+    ['a short object id', rec('100644', 'blob', blob.slice(1), 60)],
+    ['a 64-hex object id', rec('100644', 'blob', 'b'.repeat(64), 60)],
+    ['an empty record', `\0${rec('100644', 'blob', blob, 60)}`],
+    ['an empty path', rec('100644', 'blob', blob, 60, '')],
+    ['a JSON tree (the old input)', JSON.stringify({ truncated: false, tree: [{ path: KF, type: 'blob', mode: '100644', sha: blob, size: 60 }] })],
+    ['an over-long listing', rec('100644', 'blob', blob, 60, 'x'.repeat(MAX_LISTING))],
+  ]) test(`listing: ${name} refuses the run`, () => { assert.throws(() => parseLsTree(text), LIST_SAY); });
+  // The CLI: the third argument is the listing file; a missing file, a non-UTF-8 one, and the old tree.json all refuse.
+  test('listing: the pr mode reads the listing file, and refuses one it does not expect', () => {
+    const d = mkdtempSync(pj(tmpdir(), 'guard-lstree-'));
+    wf(pj(d, 'pr.json'), JSON.stringify(prL)); wf(pj(d, 'files.json'), JSON.stringify(filesL)); mkdirSync(pj(d, 'out'));
+    const run = (content) => { if (content !== null) wf(pj(d, 'entry'), content); return cli('pr', pj(d, 'pr.json'), pj(d, 'files.json'), pj(d, content === null ? 'none' : 'entry'), 'o/r', 'main', pj(d, 'out')); };
+    const ok = run(rec('100644', 'blob', blob, 60));
+    assert.equal(ok.status, 0, ok.stdout); assert.equal(ok.stdout, 'GUARD OK: pr\n');
+    assert.equal(readFileSync(pj(d, 'out', 'pr.blob'), 'utf8'), `${blob}\n`); assert.equal(readFileSync(pj(d, 'out', 'pr.size'), 'utf8'), '60\n');
+    for (const [content, why] of [[null, /could not be read/], [Buffer.from([0xff, 0x0a, 0x00]), LIST_SAY],
+      [JSON.stringify({ truncated: false, tree: [] }), LIST_SAY], ['', /not in the tree of the head commit/],
+      [rec('120000', 'blob', blob, 60), /must be a plain file/]]) {
+      const r = run(content);
+      assert.equal(r.status, 1, r.stdout); assert.match(r.stdout, /^REFUSED: /); assert.match(r.stdout, why); assert.doesNotMatch(r.stdout, /GUARD OK/);
+    }
   });
 }
